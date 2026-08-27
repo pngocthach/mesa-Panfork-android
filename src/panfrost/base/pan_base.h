@@ -110,6 +110,9 @@ struct kbase_ {
         pthread_cond_t event_cnd;
         /* TODO: Per-context/queue locks? */
         pthread_mutex_t queue_lock;
+        /* Serialises JM atom submission and (on wrap) drains outstanding atoms
+         * so a new generation of 8-bit atom IDs never aliases a stale atom. */
+        pthread_mutex_t jm_submit_lock;
 
         struct list_head syncobjs;
 

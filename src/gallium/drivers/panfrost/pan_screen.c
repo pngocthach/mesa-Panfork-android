@@ -63,6 +63,7 @@ static const struct debug_named_value panfrost_debug_options[] = {
         {"deqp",      PAN_DBG_DEQP,     "Hacks for dEQP"},
         {"dirty",     PAN_DBG_DIRTY,    "Always re-emit all state"},
         {"sync",      PAN_DBG_SYNC,     "Wait for each job's completion and abort on GPU faults"},
+        {"batchsync", PAN_DBG_BATCH_SYNC, "Wait once per batch instead of per atom (JM)"},
         {"nofp16",     PAN_DBG_NOFP16,     "Disable 16-bit support"},
         {"gl3",       PAN_DBG_GL3,      "Enable experimental GL 3.x implementation, up to 3.3"},
         {"noafbc",    PAN_DBG_NO_AFBC,  "Disable AFBC support"},
@@ -866,7 +867,12 @@ panfrost_create_screen(int fd, struct renderonly *ro)
         struct panfrost_device *dev = pan_device(&screen->base);
 
         /* Debug must be set first for pandecode to work correctly */
-        dev->debug = debug_get_flags_option("PAN_MESA_DEBUG", panfrost_debug_options, 0);
+        /* batchsync is on by default: it serialises the Kbase JM submission
+         * enough that multi-batch / multi-level scenes (mipmap, pulsar) do not
+         * race ahead of their data and fault the GPU with 0x58/0x59/0x42 on
+         * Bifrost v9.  PAN_MESA_DEBUG can still override (e.g. pane sync). */
+        dev->debug = debug_get_flags_option("PAN_MESA_DEBUG", panfrost_debug_options,
+                                            PAN_DBG_BATCH_SYNC);
         panfrost_open_device(screen, fd, dev);
 
         if (dev->debug & PAN_DBG_NO_AFBC)

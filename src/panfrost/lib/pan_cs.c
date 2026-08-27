@@ -958,7 +958,7 @@ GENX(pan_emit_tiler_heap)(const struct panfrost_device *dev,
         pan_pack(out, TILER_HEAP, heap) {
                 heap.size = dev->tiler_heap->size;
                 heap.base = dev->tiler_heap->ptr.gpu;
-                heap.bottom = dev->tiler_heap->ptr.gpu + 64;
+                heap.bottom = dev->tiler_heap->ptr.gpu;
                 heap.top = dev->tiler_heap->ptr.gpu + dev->tiler_heap->size;
         }
 }
@@ -978,17 +978,17 @@ GENX(pan_emit_tiler_ctx)(const struct panfrost_device *dev,
         pan_pack(out, TILER_CONTEXT, tiler) {
                 /* TODO: Select hierarchy mask more effectively. */
 
-                /* Disable the smallest hierarchy level. This is required to
-                 * use 32x32 tiles on v10, and helps reduce tiler heap memory
-                 * usage for other GPUs. The rasteriser can efficiently skip
-                 * primitives not entering the current quadrant of a tile, so
-                 * this should not hurt performance much.
-                 * Even for GPUs earlier than v10, cores get fed tiles in
-                 * 32x32 pixel blocks, so making all of the tiles use the same
-                 * set of primitive lists could help with performance.
-                 * Maybe then v10 should disable two levels?
+                /* Match upstream panfrost: enable all hierarchy levels.  The
+                 * 0xFE (disable smallest level) variant is a v10/Valhall
+                 * optimisation; Bifrost v9 (Mali-G57) expects the full mask.
                  */
-                tiler.hierarchy_mask = (max_levels >= 8) ? 0xFE : 0x28;
+                tiler.hierarchy_mask = (max_levels >= 8) ? 0xFF : 0x28;
+
+                /* For large framebuffers, disable the smallest bin size to
+                 * avoid pathological tiler memory usage (upstream, G57 OOM).
+                 */
+                if (MAX2(fb_width, fb_height) >= 4096)
+                        tiler.hierarchy_mask &= ~1;
 
                 tiler.fb_width = fb_width;
                 tiler.fb_height = fb_height;
@@ -1000,8 +1000,11 @@ GENX(pan_emit_tiler_ctx)(const struct panfrost_device *dev,
 #if PAN_ARCH >= 9
                 tiler.first_provoking_vertex = first_provoking_vertex;
 #endif
-                tiler.state.word1 = 31;
-                tiler.state.word3 = 0x10000000;
+                /* Upstream panfrost leaves tiler.state at 0 for Bifrost v9.
+                 * The 31 / 0x10000000 values are a panfork v10 tweak that can
+                 * make the v9 tiler treat the state as invalid (0x58). */
+                tiler.state.word1 = 0;
+                tiler.state.word3 = 0;
         }
 }
 #endif

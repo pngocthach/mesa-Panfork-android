@@ -648,6 +648,7 @@ struct base_jd_atom_v2 {
 	base_jd_core_req core_req;
 	__u8 renderpass_id;
 	__u8 padding[7];
+	__u32 frame_nr; /* MediaTek GPU BM2 (CONFIG_MALI_MTK_GPU_BM_2) */
 };
 
 /**
@@ -696,6 +697,7 @@ typedef struct base_jd_atom {
 	base_jd_core_req core_req;
 	__u8 renderpass_id;
 	__u8 padding[7];
+	__u32 frame_nr; /* MediaTek GPU BM2 (CONFIG_MALI_MTK_GPU_BM_2) */
 } base_jd_atom;
 
 /* Job chain event code bits

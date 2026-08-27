@@ -871,6 +871,20 @@ panfrost_batch_submit_jobs(struct panfrost_batch *batch,
                         goto done;
         }
 
+        /* Android Kbase can execute the vertex/tiler and fragment atoms with
+         * their implicit BO dependencies without a userspace round trip in
+         * between. Keep the batch pools alive until both atoms finish, but pay
+         * for only one wait per batch instead of PAN_DBG_SYNC's wait after every
+         * individual atom. Opt-in with PAN_MESA_DEBUG=batchsync (JM/arch<10).
+         */
+        if (dev->kbase && (dev->debug & PAN_DBG_BATCH_SYNC) &&
+            !batch->ctx->is_noop &&
+            !dev->mali.syncobj_wait(&dev->mali,
+                                    batch->ctx->syncobj_kbase)) {
+                ret = ETIMEDOUT;
+                goto done;
+        }
+
 done:
         if (has_tiler)
                 pthread_mutex_unlock(&dev->submit_lock);
@@ -1265,10 +1279,13 @@ panfrost_batch_submit(struct panfrost_context *ctx,
                 screen->vtbl.emit_fbd(batch, &fb);
 
         /* TODO: Don't hardcode the arch number */
-        if (dev->arch < 10)
+        if (dev->arch < 10) {
                 ret = panfrost_batch_submit_jobs(batch, &fb, 0, ctx->syncobj);
-        else
+                /* Per-batch wait is handled inside panfrost_batch_submit_jobs
+                 * under PAN_MESA_DEBUG=batchsync; do not hardcode a wait here. */
+        } else {
                 ret = panfrost_batch_submit_csf(batch, &fb);
+        }
 
         if (ret)
                 fprintf(stderr, "panfrost_batch_submit failed: %d\n", ret);
