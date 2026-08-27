@@ -36,7 +36,7 @@ Valhall (G610/G615/G710); bringing it up on Bifrost v9 surfaced a set of
 integration fixes.
 
 > Verified on Mali-G57 r1 (Panfrost), Mesa 23.0.0-devel. `glmark2` scenes
-> render correctly; `glxgears` ~287 FPS.
+> render correctly; `glxgears` ~287 FPS. testing devices:Redmi 10x 5G(mail gpu version is r32p1) with Debian12(chroot)
 
 ## Notable fixes
 
@@ -77,14 +77,6 @@ ninja -j8 && ninja install
 
 Then run with the panfrost path on your `LD_LIBRARY_PATH` and
 `LIBGL_DRIVERS_PATH`.
-
-## Known limitations
-
-- **Vulkan**: this fork's `panvk` supports only arch 6/7 (Midgard / Bifrost v7).
-  Mali-G57 (arch 9) hits `unreachable("Unsupported architecture")`. For Vulkan,
-  use the vendor Mali driver via hybris.
-- **OpenCL (clover)**: requires LLVM (disabled in the build above) and the
-  Bifrost v9 compute path is unverified. Not recommended for now.
 
 ## Credits
 
