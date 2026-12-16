@@ -3360,7 +3360,8 @@ dri2_egl_unref_sync(struct dri2_egl_display *dri2_dpy,
    if (p_atomic_dec_zero(&dri2_sync->refcount)) {
       switch (dri2_sync->base.Type) {
       case EGL_SYNC_REUSABLE_KHR:
-         cnd_destroy(&dri2_sync->cond);
+         pthread_cond_destroy(&dri2_sync->cond);
+         pthread_mutex_destroy(&dri2_sync->mutex);
          break;
       case EGL_SYNC_NATIVE_FENCE_ANDROID:
          if (dri2_sync->base.SyncFd != EGL_NO_NATIVE_FENCE_FD_ANDROID)
@@ -3426,30 +3427,28 @@ dri2_create_sync(_EGLDisplay *disp, EGLenum type, const EGLAttrib *attrib_list)
       break;
 
    case EGL_SYNC_REUSABLE_KHR:
-      /* intialize attr */
       ret = pthread_condattr_init(&attr);
-
       if (ret) {
          _eglError(EGL_BAD_ACCESS, "eglCreateSyncKHR");
          goto fail;
       }
 
-      /* change clock attribute to CLOCK_MONOTONIC */
       ret = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-
+      if (!ret)
+         ret = pthread_cond_init(&dri2_sync->cond, &attr);
+      pthread_condattr_destroy(&attr);
       if (ret) {
          _eglError(EGL_BAD_ACCESS, "eglCreateSyncKHR");
          goto fail;
       }
 
-      ret = pthread_cond_init(&dri2_sync->cond, &attr);
-
+      ret = pthread_mutex_init(&dri2_sync->mutex, NULL);
       if (ret) {
+         pthread_cond_destroy(&dri2_sync->cond);
          _eglError(EGL_BAD_ACCESS, "eglCreateSyncKHR");
          goto fail;
       }
 
-      /* initial status of reusable sync must be "unsignaled" */
       dri2_sync->base.SyncStatus = EGL_UNSIGNALED_KHR;
       break;
 
@@ -3489,11 +3488,11 @@ dri2_destroy_sync(_EGLDisplay *disp, _EGLSync *sync)
     * then unlock all threads possibly blocked by the reusable sync before
     * destroying it.
     */
-   if (dri2_sync->base.Type == EGL_SYNC_REUSABLE_KHR &&
-       dri2_sync->base.SyncStatus == EGL_UNSIGNALED_KHR) {
+   if (dri2_sync->base.Type == EGL_SYNC_REUSABLE_KHR) {
+      pthread_mutex_lock(&dri2_sync->mutex);
       dri2_sync->base.SyncStatus = EGL_SIGNALED_KHR;
-      /* unblock all threads currently blocked by sync */
-      err = cnd_broadcast(&dri2_sync->cond);
+      err = pthread_cond_broadcast(&dri2_sync->cond);
+      pthread_mutex_unlock(&dri2_sync->mutex);
 
       if (err) {
          _eglError(EGL_BAD_ACCESS, "eglDestroySyncKHR");
@@ -3582,57 +3581,41 @@ dri2_client_wait_sync(_EGLDisplay *disp, _EGLSync *sync,
          ret = EGL_TIMEOUT_EXPIRED_KHR;
       break;
 
-   case EGL_SYNC_REUSABLE_KHR:
-      if (dri2_ctx && dri2_sync->base.SyncStatus == EGL_UNSIGNALED_KHR &&
-          (flags & EGL_SYNC_FLUSH_COMMANDS_BIT_KHR)) {
-         /* flush context if EGL_SYNC_FLUSH_COMMANDS_BIT_KHR is set */
-         dri2_gl_flush();
-      }
+   case EGL_SYNC_REUSABLE_KHR: {
+      const bool forever = timeout == EGL_FOREVER_KHR;
+      struct timespec expire;
+      int err = 0;
 
-      /* if timeout is EGL_FOREVER_KHR, it should wait without any timeout.*/
-      if (timeout == EGL_FOREVER_KHR) {
-         mtx_lock(&dri2_sync->mutex);
-         cnd_wait(&dri2_sync->cond, &dri2_sync->mutex);
-         mtx_unlock(&dri2_sync->mutex);
-      } else {
-         /* if reusable sync has not been yet signaled */
-         if (dri2_sync->base.SyncStatus != EGL_SIGNALED_KHR) {
-            /* timespecs for cnd_timedwait */
-            struct timespec current;
-            struct timespec expire;
-
-            /* We override the clock to monotonic when creating the condition
-             * variable. */
-            clock_gettime(CLOCK_MONOTONIC, &current);
-
-            /* calculating when to expire */
-            expire.tv_nsec = timeout % 1000000000L;
-            expire.tv_sec = timeout / 1000000000L;
-
-            expire.tv_nsec += current.tv_nsec;
-            expire.tv_sec += current.tv_sec;
-
-            /* expire.nsec now is a number between 0 and 1999999998 */
-            if (expire.tv_nsec > 999999999L) {
-               expire.tv_sec++;
-               expire.tv_nsec -= 1000000000L;
-            }
-
-            mtx_lock(&dri2_sync->mutex);
-            ret = cnd_timedwait(&dri2_sync->cond, &dri2_sync->mutex, &expire);
-            mtx_unlock(&dri2_sync->mutex);
-
-            if (ret == thrd_timedout) {
-               if (dri2_sync->base.SyncStatus == EGL_UNSIGNALED_KHR) {
-                  ret = EGL_TIMEOUT_EXPIRED_KHR;
-               } else {
-                  _eglError(EGL_BAD_ACCESS, "eglClientWaitSyncKHR");
-                  ret = EGL_FALSE;
-               }
-            }
+      if (!forever) {
+         clock_gettime(CLOCK_MONOTONIC, &expire);
+         expire.tv_sec += timeout / 1000000000L;
+         expire.tv_nsec += timeout % 1000000000L;
+         if (expire.tv_nsec >= 1000000000L) {
+            expire.tv_sec++;
+            expire.tv_nsec -= 1000000000L;
          }
       }
+
+      pthread_mutex_lock(&dri2_sync->mutex);
+      if (dri2_ctx && dri2_sync->base.SyncStatus == EGL_UNSIGNALED_KHR &&
+          (flags & EGL_SYNC_FLUSH_COMMANDS_BIT_KHR))
+         dri2_gl_flush();
+
+      while (dri2_sync->base.SyncStatus == EGL_UNSIGNALED_KHR && !err) {
+         if (forever)
+            err = pthread_cond_wait(&dri2_sync->cond, &dri2_sync->mutex);
+         else
+            err = pthread_cond_timedwait(&dri2_sync->cond, &dri2_sync->mutex,
+                                         &expire);
+      }
+
+      if (err && err != ETIMEDOUT)
+         ret = _eglError(EGL_BAD_ACCESS, "eglClientWaitSyncKHR");
+      else if (dri2_sync->base.SyncStatus == EGL_UNSIGNALED_KHR)
+         ret = EGL_TIMEOUT_EXPIRED_KHR;
+      pthread_mutex_unlock(&dri2_sync->mutex);
       break;
+   }
    }
 
    dri2_egl_unref_sync(dri2_dpy, dri2_sync);
@@ -3652,15 +3635,13 @@ dri2_signal_sync(_EGLDisplay *disp, _EGLSync *sync, EGLenum mode)
    if (mode != EGL_SIGNALED_KHR && mode != EGL_UNSIGNALED_KHR)
       return _eglError(EGL_BAD_ATTRIBUTE, "eglSignalSyncKHR");
 
+   pthread_mutex_lock(&dri2_sync->mutex);
    dri2_sync->base.SyncStatus = mode;
+   ret = mode == EGL_SIGNALED_KHR ? pthread_cond_broadcast(&dri2_sync->cond) : 0;
+   pthread_mutex_unlock(&dri2_sync->mutex);
 
-   if (mode == EGL_SIGNALED_KHR) {
-      ret = cnd_broadcast(&dri2_sync->cond);
-
-      /* fail to broadcast */
-      if (ret)
-         return _eglError(EGL_BAD_ACCESS, "eglSignalSyncKHR");
-   }
+   if (ret)
+      return _eglError(EGL_BAD_ACCESS, "eglSignalSyncKHR");
 
    return EGL_TRUE;
 }

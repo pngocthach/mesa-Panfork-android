@@ -1490,12 +1490,12 @@ if cc.has_header_symbol('time.h', 'struct timespec')
 endif
 
 with_c11_threads = false
-if cc.has_function('thrd_create', prefix: '#include <threads.h>')
-  if with_platform_android
-    # Current only Android's c11 <threads.h> are verified
-    pre_args += '-DHAVE_THRD_CREATE'
-    with_c11_threads = true
-  endif
+is_aarch64_glibc = host_machine.cpu_family() == 'aarch64' and \
+                  cc.has_header_symbol('features.h', '__GLIBC__')
+if (with_platform_android or is_aarch64_glibc) and \
+    cc.has_function('thrd_create', prefix: '#include <threads.h>')
+  pre_args += '-DHAVE_THRD_CREATE'
+  with_c11_threads = true
 endif
 
 if cc.has_header_symbol('errno.h', 'program_invocation_name',

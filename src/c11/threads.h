@@ -56,6 +56,9 @@
  * FIXME: temporary non-standard hack to ease transition
  */
 #  define _MTX_INITIALIZER_NP PTHREAD_MUTEX_INITIALIZER
+#elif defined(__GLIBC__) && defined(__aarch64__)
+/* glibc AArch64 uses a zeroed pthread mutex for mtx_plain. */
+#  define _MTX_INITIALIZER_NP {0}
 #else
 #error Can not define _MTX_INITIALIZER_NP properly for this platform
 #endif
